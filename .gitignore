@@ -2,3 +2,5 @@ node_modules/
 .wrangler/
 src/tailnet.wasm
 .dev.vars
+.cloudflare/
+.DS_Store

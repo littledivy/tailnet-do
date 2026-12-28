@@ -22,7 +22,8 @@ If your policy doesn't allow everything, also let your users reach port 80:
 
 ```sh
 npm install
-npx wrangler deploy
+npx cf auth login
+npm run deploy
 ```
 
 The output names the issuer and subject that Tailscale should trust:
@@ -59,19 +60,15 @@ Either way you get a client ID (`id` in the API response) and an audience.
 
 ## 4. Deploy again and connect
 
-Put both in `wrangler.jsonc`. They aren't secrets.
+Put both in `cloudflare.config.ts`. They aren't secrets.
 
-```jsonc
-"oidc_tokens": [{ "binding": "TS_OIDC", "audience": "<AUDIENCE>", "alg": "RS256" }],
-"vars": {
-  "TS_CLIENT_ID": "<CLIENT_ID>",
-  "TS_TAGS": "tag:cf-worker",
-  "TS_HOSTNAME": "cf-oidc"
-}
+```ts
+TS_OIDC: bindings.oidcToken({ audience: "<AUDIENCE>", alg: "RS256" }),
+TS_CLIENT_ID: bindings.text("<CLIENT_ID>"),
 ```
 
 ```sh
-npx wrangler deploy
+npm run deploy
 curl https://tailnet-oidc.<SUBDOMAIN>.workers.dev   # starts the node
 ```
 
@@ -83,11 +80,11 @@ curl http://cf-oidc
 
 ## If it stays in `NeedsLogin`
 
-Run `npx wrangler tail` and open the Worker's URL again. `error` in the logged status has Tailscale's reason. For a failed token exchange, check that the issuer, subject, audience and client ID match on both sides. The node retries by itself, waiting up to five minutes between tries, and a new deploy makes it retry within seconds.
+Run `npx cf observability tail --worker tailnet-oidc` and open the Worker's URL again. `error` in the logged status has Tailscale's reason. For a failed token exchange, check that the issuer, subject, audience and client ID match on both sides. The node retries by itself, waiting up to five minutes between tries, and a new deploy makes it retry within seconds.
 
 ## Local development
 
-`wrangler dev` can't sign tokens. Put an ordinary auth key in `.dev.vars`, and it is used instead:
+`npm run dev` can't sign tokens. Put an ordinary auth key in `.dev.vars`, and it is used instead:
 
 ```sh
 TS_AUTHKEY=tskey-auth-...
