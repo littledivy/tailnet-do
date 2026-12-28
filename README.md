@@ -25,6 +25,29 @@ export default {
 
 Set `TS_AUTHKEY` (and optionally `TS_HOSTNAME`, `TS_CONTROL_URL`) as secrets. Without an auth key, the node starts an interactive login and puts the URL in `status().loginURL`.
 
+## Logging in without an auth key
+
+An [OIDC token binding](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/) can replace `TS_AUTHKEY` through Tailscale's [workload identity federation](https://tailscale.com/docs/features/workload-identity-federation), so there is no secret to store or rotate. Under `worker.env` in `cloudflare.config.ts`:
+
+```ts
+TS_OIDC: bindings.oidcToken({ audience: "<from Tailscale>", alg: "RS256" }),
+TS_CLIENT_ID: bindings.text("<from Tailscale>"),
+TS_TAGS: bindings.text("tag:cf-worker"),
+```
+
+Or in `wrangler.jsonc`, with Wrangler 4.169 or later:
+
+```jsonc
+"oidc_tokens": [{ "binding": "TS_OIDC", "audience": "<from Tailscale>", "alg": "RS256" }],
+"vars": { "TS_CLIENT_ID": "<from Tailscale>", "TS_TAGS": "tag:cf-worker" }
+```
+
+[`examples/oidc`](examples/oidc) is a complete Worker and walks through the setup on both sides.
+
+The node gets a single-use auth key when it has to log in. Restarts reuse the stored identity and don't need one. If Tailscale refuses the token, the reason is in `status().error` and the node keeps retrying.
+
+An auth key wins if both are set. When you call `Tailnet.start` yourself, pass `clientID`, `idToken: env.TS_OIDC` and `tags`.
+
 ## API
 
 Inside a Durable Object, `Tailnet.start(ctx, options)` returns a node. `TailnetObject` wraps it for you.
@@ -35,7 +58,7 @@ Inside a Durable Object, `Tailnet.start(ctx, options)` returns a node. `TailnetO
 - `listen(port, (socket, who) => {})` accepts raw TCP.
 - `whois("ip:port")`, `status()`, `ready()` and `logout()` do what their names say.
 
-Options: `authKey`, `hostname`, `controlURL`, `ephemeral`, `tags`, `exitNode`, `advertiseRoutes`, `dohURL`, `keepAlive`, `statePrefix`, `onLog`.
+Options: `authKey`, `clientID`, `idToken`, `preauthorized`, `hostname`, `controlURL`, `ephemeral`, `tags`, `exitNode`, `advertiseRoutes`, `dohURL`, `keepAlive`, `statePrefix`, `onLog`.
 
 `TailnetObject` also exposes `tailnetConnect`, `tailnetFetch` and `tailnetStatus` as RPC methods, so Workers without their own node can use the tailnet through a DO stub.
 
@@ -51,11 +74,23 @@ Options: `authKey`, `hostname`, `controlURL`, `ephemeral`, `tags`, `exitNode`, `
 - `patches/tailscale/` holds our changes to Tailscale as `git format-patch` files.
 - `src/` is the JS library. `src/tailnet.wasm` is a build output.
 - `examples/exit-node/` is an exit node that also serves a page on the tailnet.
+- `examples/oidc/` serves a page on the tailnet and logs in without an auth key.
 
 ```sh
 git submodule update --init --depth 1
 npm run build                      # apply patches, then build src/tailnet.wasm
-cd examples/exit-node && npx wrangler dev
+cd examples/exit-node && npm install && npm run dev
 ```
 
-To change Tailscale, start from a clean pinned checkout, run `git -C vendor/tailscale am ../../patches/tailscale/*.patch`, and add your commits on top. Then run `./scripts/update-patches.sh tailscale` to regenerate `patches/tailscale/`.
+The examples use [`cf`](https://developers.cloudflare.com/cf/), the Cloudflare CLI, with Wrangler as its bundler. It needs Node.js 22.19 or later. The library itself works with `cf` and Wrangler projects alike.
+
+To change Tailscale, commit on top of the existing patches and regenerate them:
+
+```sh
+git submodule update --force vendor/tailscale
+git -C vendor/tailscale am "$PWD"/patches/tailscale/*.patch
+# edit and commit in vendor/tailscale; ./scripts/build-wasm.sh builds it as it is
+./scripts/update-patches.sh
+```
+
+To move to a newer Tailscale, run `./scripts/bump-tailscale.sh`. It takes a release tag, or picks the latest stable release, and updates the patches, `go/go.mod` and `go/tags.txt` to match.

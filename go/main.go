@@ -33,6 +33,7 @@ import (
 
 	"tailscale.com/control/controlclient"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnauth"
 	"tailscale.com/ipn/ipnlocal"
 	"tailscale.com/ipn/store/mem"
 	"tailscale.com/net/netns"
@@ -320,6 +321,11 @@ type node struct {
 	mu        sync.Mutex
 	listeners map[uint16]func(net.Conn, netip.AddrPort) // port -> handler
 	httpc     *http.Client
+
+	// mintCtx is live until control accepts the node or it is logged out.
+	// Until then it may log in with keys from the getAuthKey hook.
+	mintCtx  context.Context
+	stopMint context.CancelFunc
 }
 
 func newNode(cfg js.Value) js.Value {
@@ -330,6 +336,7 @@ func newNode(cfg js.Value) js.Value {
 		return ""
 	}
 	n := &node{listeners: map[uint16]func(net.Conn, netip.AddrPort){}}
+	n.mintCtx, n.stopMint = context.WithCancel(context.Background())
 	onStatus := cfg.Get("onStatus")
 	status := func(kv map[string]any) {
 		if onStatus.Type() == js.TypeFunction {
@@ -407,10 +414,11 @@ func newNode(cfg js.Value) js.Value {
 
 	o.Set("status", js.FuncOf(func(js.Value, []js.Value) any { return n.status() }))
 	o.Set("logout", js.FuncOf(func(js.Value, []js.Value) any {
+		n.stopMint()
 		return promise(func() (any, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			return js.Undefined(), n.lb.Logout(ctx, nil)
+			return js.Undefined(), n.lb.Logout(ctx, ipnauth.Self)
 		})
 	}))
 	return o
@@ -505,14 +513,32 @@ func (n *node) start(cfg js.Value, str func(string) string, status func(map[stri
 	n.lb, n.ns, n.dialer = lb, ns, dialer
 	n.httpc = &http.Client{Transport: &http.Transport{DialContext: dialer.UserDial}}
 
+	// getAuthKey() -> Promise<string> mints an auth key. It is called when the
+	// node turns out to need a login, not on every start, so a node that is
+	// still registered comes back without it. A stored node that control no
+	// longer knows (say, an ephemeral one) gets a key like a new one does.
+	getAuthKey := cfg.Get("getAuthKey")
+	canMint := authKey == "" && getAuthKey.Type() == js.TypeFunction
+	var mintOnce sync.Once
+
 	lb.SetNotifyCallback(func(nt ipn.Notify) {
 		if nt.State != nil {
 			status(map[string]any{"state": nt.State.String()})
-			if *nt.State == ipn.NeedsLogin && authKey == "" {
-				go lb.StartLoginInteractive(context.Background())
+			switch *nt.State {
+			case ipn.NeedsLogin:
+				if canMint {
+					mintOnce.Do(func() { go n.loginWithMintedKey(getAuthKey, status) })
+				} else if authKey == "" {
+					go lb.StartLoginInteractive(context.Background())
+				}
+			case ipn.NeedsMachineAuth, ipn.Starting, ipn.Running:
+				// Control has accepted the node. If it is logged out
+				// later, it stays out, as it does with an auth key.
+				n.stopMint()
 			}
 		}
-		if nt.BrowseToURL != nil {
+		// While a key is on its way there is no use for a login URL.
+		if nt.BrowseToURL != nil && !(canMint && n.mintCtx.Err() == nil) {
 			status(map[string]any{"loginURL": *nt.BrowseToURL})
 		}
 		if nt.ErrMessage != nil {
@@ -523,7 +549,7 @@ func (n *node) start(cfg js.Value, str func(string) string, status func(map[stri
 		}
 	})
 
-	if err := lb.Start(ipn.Options{
+	return n.login(ipn.Options{
 		UpdatePrefs: &ipn.Prefs{
 			ControlURL:      controlURL,
 			WantRunning:     true,
@@ -532,18 +558,50 @@ func (n *node) start(cfg js.Value, str func(string) string, status func(map[stri
 			AdvertiseTags:   tags,
 		},
 		AuthKey: authKey,
-	}); err != nil {
+	})
+}
+
+func (n *node) login(opts ipn.Options) error {
+	if err := n.lb.Start(opts); err != nil {
 		return err
 	}
 	// Start logs in by itself only when the state store has a node key. A
 	// new node with an auth key has to be told to, once, here, as tsnet
-	// does. (Without a key, the callback above asks for a login URL.) This
-	// is not repeated on a later NeedsLogin, so logout() and an expired
+	// does. (Without a key, the notify callback gets a key or a login URL.)
+	// This is not repeated on a later NeedsLogin, so logout() and an expired
 	// node key leave the node logged out.
-	if authKey != "" && lb.State() == ipn.NeedsLogin {
-		return lb.StartLoginInteractive(context.Background())
+	if opts.AuthKey != "" && n.lb.State() == ipn.NeedsLogin {
+		return n.lb.StartLoginInteractive(context.Background())
 	}
 	return nil
+}
+
+// loginWithMintedKey logs in with a key from getAuthKey, and tries again with a
+// new one until control accepts the node or it is logged out. Keys work once, so
+// one is wasted if the reply to its registration gets lost. Giving up would
+// leave the node off the tailnet for as long as keepAlive holds the object.
+func (n *node) loginWithMintedKey(getAuthKey js.Value, status func(map[string]any)) {
+	for wait := 5 * time.Second; n.mintCtx.Err() == nil; wait = min(2*wait, 5*time.Minute) {
+		key, err := await(getAuthKey.Invoke())
+		if n.mintCtx.Err() != nil {
+			return
+		}
+		if err == nil {
+			status(map[string]any{"error": nil})
+			err = n.login(ipn.Options{AuthKey: key.String()})
+		}
+		if err != nil {
+			logf("login: %v; retrying in %v", err, wait)
+			status(map[string]any{"error": err.Error()})
+		} else {
+			wait = max(wait, time.Minute) // time to register
+		}
+		select {
+		case <-n.mintCtx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
 }
 
 func (n *node) tcpHandlerForFlow(src, dst netip.AddrPort) (func(net.Conn), bool) {

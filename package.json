@@ -4,9 +4,17 @@
   "description": "Put a Cloudflare Durable Object on your Tailscale tailnet",
   "type": "module",
   "main": "src/index.js",
-  "exports": { ".": "./src/index.js" },
-  "files": ["src/index.js", "src/wasm_exec.js", "src/tailnet.wasm"],
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "src/index.js",
+    "src/federation.js",
+    "src/wasm_exec.js",
+    "src/tailnet.wasm"
+  ],
   "scripts": {
+    "test": "node --test test/*.test.js",
     "patch": "./scripts/apply-patches.sh",
     "build": "./scripts/apply-patches.sh && ./scripts/build-wasm.sh"
   },
