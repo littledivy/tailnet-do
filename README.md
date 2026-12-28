@@ -84,4 +84,13 @@ cd examples/exit-node && npm install && npm run dev
 
 The examples use [`cf`](https://developers.cloudflare.com/cf/), the Cloudflare CLI, with Wrangler as its bundler. It needs Node.js 22.19 or later. The library itself works with `cf` and Wrangler projects alike.
 
-To change Tailscale, start from a clean pinned checkout, run `git -C vendor/tailscale am ../../patches/tailscale/*.patch`, and add your commits on top. Then run `./scripts/update-patches.sh tailscale` to regenerate `patches/tailscale/`.
+To change Tailscale, commit on top of the existing patches and regenerate them:
+
+```sh
+git submodule update --force vendor/tailscale
+git -C vendor/tailscale am "$PWD"/patches/tailscale/*.patch
+# edit and commit in vendor/tailscale; ./scripts/build-wasm.sh builds it as it is
+./scripts/update-patches.sh
+```
+
+To move to a newer Tailscale, run `./scripts/bump-tailscale.sh`. It takes a release tag, or picks the latest stable release, and updates the patches, `go/go.mod` and `go/tags.txt` to match.
