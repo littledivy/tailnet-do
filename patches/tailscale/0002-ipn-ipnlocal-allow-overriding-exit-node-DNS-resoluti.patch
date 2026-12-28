@@ -8,10 +8,10 @@ peers that use this node as an exit node, e.g. by forwarding them to a
 DoH upstream when the host has no system resolver.
 
 diff --git a/ipn/ipnlocal/peerapi.go b/ipn/ipnlocal/peerapi.go
-index 406472b66f70419c779a34796ef0707da3c0bd05..ad88bf99b638e2d310a9166c0641db7a7fe8aaf0 100644
+index 6943b283ca52d8b8d7f1271ad49429ba0c290c6c..26c28953e19ef3c1698faef71b2ce4f506bd16bd 100644
 --- a/ipn/ipnlocal/peerapi.go
 +++ b/ipn/ipnlocal/peerapi.go
-@@ -848,6 +848,10 @@ func offersExitNodeOrAppConnectorAndPeerHasAutogroupInternet(h PeerAPIHandler, _
+@@ -863,6 +863,10 @@ func offersExitNodeOrAppConnectorAndPeerHasAutogroupInternet(h PeerAPIHandler, _
  
  // handleDNSQuery implements a DoH server (RFC 8484) over the peerapi.
  // It's not over HTTPS as the spec dictates, but rather HTTP-over-WireGuard.
@@ -22,7 +22,7 @@ index 406472b66f70419c779a34796ef0707da3c0bd05..ad88bf99b638e2d310a9166c0641db7a
  func (h *peerAPIHandler) handleDNSQuery(w http.ResponseWriter, r *http.Request) {
  	if !buildfeatures.HasDNS || h.ps.resolver == nil {
  		http.Error(w, "DNS not wired up", http.StatusNotImplemented)
-@@ -883,7 +887,13 @@ func (h *peerAPIHandler) handleDNSQuery(w http.ResponseWriter, r *http.Request)
+@@ -898,7 +902,13 @@ func (h *peerAPIHandler) handleDNSQuery(w http.ResponseWriter, r *http.Request)
  
  	ctx, cancel := context.WithTimeout(r.Context(), arbitraryTimeout)
  	defer cancel()
