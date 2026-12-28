@@ -5,8 +5,10 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { connect as cfConnect } from "cloudflare:sockets";
+
 import "./wasm_exec.js";
 import engineWasm from "./tailnet.wasm";
+import { authKeyMinter } from "./federation.js";
 
 const DEFAULT_DOH = "https://cloudflare-dns.com/dns-query";
 const KEEPALIVE_MS = 20_000;
@@ -17,7 +19,9 @@ let enginePromise = null;
 const logSinks = new Set();
 
 function loadEngine(options = {}) {
-  if (enginePromise) return enginePromise;
+  if (enginePromise) {
+    return enginePromise;
+  }
   enginePromise = (async () => {
     const go = new Go();
     // Go's stdout/stderr: forward to console. Engine logs use host.log instead.
@@ -83,11 +87,11 @@ function streamsToSock(readable, writable, close) {
       return done ? null : value;
     },
     write: (bytes) => writer.write(bytes),
-    closeWrite: () => writer.close().catch(() => {}),
+    closeWrite: () => writer.close().catch(() => { }),
     close: () => {
       try {
         close();
-      } catch {}
+      } catch { }
     },
   };
 }
@@ -151,6 +155,12 @@ export class Tailnet {
    * options:
    *   authKey         Tailscale auth key. Omit to use interactive login
    *                   (the URL shows up in status().loginURL).
+   *   clientID        Client ID of a Tailscale federated identity. With idToken
+   *                   and tags, logs in without an auth key. Unused if authKey
+   *                   is set.
+   *   idToken         Where to get OIDC tokens for clientID: a Cloudflare
+   *                   oidc_tokens binding, or any object with getToken().
+   *   preauthorized   With clientID, skip device approval (default false).
    *   hostname        Device name on the tailnet.
    *   controlURL      Control server (Headscale etc.). Defaults to Tailscale.
    *   ephemeral       Remove the device when it goes offline.
@@ -174,13 +184,17 @@ export class Tailnet {
   }
 
   static async #create(ctx, options) {
+    const getAuthKey = options.authKey ? null : authKeyMinter(options);
     const api = await loadEngine(options);
-    if (options.onLog) logSinks.add(options.onLog);
+    if (options.onLog) {
+      logSinks.add(options.onLog);
+    }
     const kv = ctx.storage.kv;
     const prefix = options.statePrefix ?? "tailnet:";
     const t = new Tailnet(ctx, options);
     t.#node = api.newNode({
       authKey: options.authKey ?? "",
+      getAuthKey,
       hostname: options.hostname ?? "",
       controlURL: options.controlURL ?? "",
       ephemeral: !!options.ephemeral,
@@ -191,11 +205,15 @@ export class Tailnet {
       setState: (k, v) => kv.put(prefix + k, v),
       onStatus: (s) => {
         Object.assign(t.#status, s);
-        for (const fn of t.#statusListeners) fn(t.status());
+        for (const fn of t.#statusListeners) {
+          fn(t.status());
+        }
       },
     });
     await t.#node.started;
-    if (t.#keepAlive) await t.alarm();
+    if (t.#keepAlive) {
+      await t.alarm();
+    }
     return t;
   }
 
@@ -217,7 +235,9 @@ export class Tailnet {
 
   /** Resolves once the node is Running (or rejects after timeoutMs). */
   ready(timeoutMs = 30_000) {
-    if (this.status().state === "Running") return Promise.resolve(this.status());
+    if (this.status().state === "Running") {
+      return Promise.resolve(this.status());
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#statusListeners.delete(check);
@@ -244,13 +264,20 @@ export class Tailnet {
   async fetch(input, init) {
     const request = new Request(input, init);
     const res = await this.#node.fetch(await requestToEngine(request));
-    return new Response(res.body.byteLength ? res.body : null, { status: res.status, headers: res.headers });
+    return new Response(res.body.byteLength ? res.body : null, {
+      status: res.status,
+      headers: res.headers,
+    });
   }
 
   /** Accept raw TCP connections on a tailnet port: onSocket(socket, whois). */
   listen(port, onSocket) {
-    this.#node.listen(port, (sock, who) => onSocket(sockToSocket(sock), who));
-    return { close: () => this.#node.unlisten(port) };
+    this.#node.listen(port, (sock, who) => {
+      return onSocket(sockToSocket(sock), who)
+    });
+    return {
+      close: () => this.#node.unlisten(port),
+    };
   }
 
   /**
@@ -265,10 +292,15 @@ export class Tailnet {
         body: req.body ?? null,
       });
       const res = await handler(request, who);
-      const body = res.body ? new Uint8Array(await res.arrayBuffer()) : null;
-      return { status: res.status, headers: [...res.headers], body };
+      return {
+        status: res.status,
+        headers: [...res.headers],
+        body: res.body ? new Uint8Array(await res.arrayBuffer()) : null,
+      };
     });
-    return { close: () => this.#node.unlisten(port) };
+    return {
+      close: () => this.#node.unlisten(port)
+    };
   }
 
   /** Identity of a tailnet peer by "ip:port", or null. */
@@ -282,7 +314,9 @@ export class Tailnet {
 
   /** Call from your Durable Object's alarm() if you define one. */
   async alarm() {
-    if (this.#keepAlive) await this.#ctx.storage.setAlarm(Date.now() + KEEPALIVE_MS);
+    if (this.#keepAlive) {
+      await this.#ctx.storage.setAlarm(Date.now() + KEEPALIVE_MS);
+    }
   }
 }
 
@@ -303,8 +337,11 @@ export class TailnetObject extends DurableObject {
     const env = this.env ?? {};
     return {
       authKey: env.TS_AUTHKEY,
-      hostname: env.TS_HOSTNAME,
+      clientID: env.TS_CLIENT_ID,
       controlURL: env.TS_CONTROL_URL,
+      hostname: env.TS_HOSTNAME,
+      idToken: env.TS_OIDC,
+      tags: env.TS_TAGS?.split(/[\s,]+/).filter(Boolean),
     };
   }
 
@@ -337,7 +374,10 @@ export class TailnetObject extends DurableObject {
     const t = await this.tailnet();
     await t.ready();
     const s = await t.connect(address);
-    return { readable: s.readable, writable: s.writable };
+    return {
+      readable: s.readable,
+      writable: s.writable,
+    };
   }
 
   /** RPC: fetch() over the tailnet. */

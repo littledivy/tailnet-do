@@ -1,0 +1,17 @@
+{
+  "name": "tailnet-oidc",
+  "main": "src/index.js",
+  "compatibility_date": "2026-10-01",
+  "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }],
+  "durable_objects": { "bindings": [{ "name": "NODE", "class_name": "OidcNode" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OidcNode"] }],
+  // Signs the tokens that Tailscale trades for an auth key. Tailscale picks
+  // the audience and client ID; see README.md. Neither is a secret.
+  "oidc_tokens": [{ "binding": "TS_OIDC", "audience": "placeholder", "alg": "RS256" }],
+  "vars": {
+    "TS_CLIENT_ID": "",
+    "TS_TAGS": "tag:cf-worker",
+    "TS_HOSTNAME": "cf-oidc"
+  },
+  "observability": { "enabled": true }
+}

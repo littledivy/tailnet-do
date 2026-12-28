@@ -25,6 +25,21 @@ export default {
 
 Set `TS_AUTHKEY` (and optionally `TS_HOSTNAME`, `TS_CONTROL_URL`) as secrets. Without an auth key, the node starts an interactive login and puts the URL in `status().loginURL`.
 
+## Logging in without an auth key
+
+An [OIDC token binding](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/) can replace `TS_AUTHKEY` through Tailscale's [workload identity federation](https://tailscale.com/docs/features/workload-identity-federation), so there is no secret to store or rotate. It needs Wrangler 4.169 or later.
+
+```jsonc
+"oidc_tokens": [{ "binding": "TS_OIDC", "audience": "<from Tailscale>", "alg": "RS256" }],
+"vars": { "TS_CLIENT_ID": "<from Tailscale>", "TS_TAGS": "tag:cf-worker" }
+```
+
+[`examples/oidc`](examples/oidc) is a complete Worker and walks through the setup on both sides.
+
+The node gets a single-use auth key when it has to log in. Restarts reuse the stored identity and don't need one. If Tailscale refuses the token, the reason is in `status().error` and the node keeps retrying.
+
+An auth key wins if both are set. When you call `Tailnet.start` yourself, pass `clientID`, `idToken: env.TS_OIDC` and `tags`.
+
 ## API
 
 Inside a Durable Object, `Tailnet.start(ctx, options)` returns a node. `TailnetObject` wraps it for you.
@@ -35,7 +50,7 @@ Inside a Durable Object, `Tailnet.start(ctx, options)` returns a node. `TailnetO
 - `listen(port, (socket, who) => {})` accepts raw TCP.
 - `whois("ip:port")`, `status()`, `ready()` and `logout()` do what their names say.
 
-Options: `authKey`, `hostname`, `controlURL`, `ephemeral`, `tags`, `exitNode`, `advertiseRoutes`, `dohURL`, `keepAlive`, `statePrefix`, `onLog`.
+Options: `authKey`, `clientID`, `idToken`, `preauthorized`, `hostname`, `controlURL`, `ephemeral`, `tags`, `exitNode`, `advertiseRoutes`, `dohURL`, `keepAlive`, `statePrefix`, `onLog`.
 
 `TailnetObject` also exposes `tailnetConnect`, `tailnetFetch` and `tailnetStatus` as RPC methods, so Workers without their own node can use the tailnet through a DO stub.
 
@@ -51,6 +66,7 @@ Options: `authKey`, `hostname`, `controlURL`, `ephemeral`, `tags`, `exitNode`, `
 - `patches/tailscale/` holds our changes to Tailscale as `git format-patch` files.
 - `src/` is the JS library. `src/tailnet.wasm` is a build output.
 - `examples/exit-node/` is an exit node that also serves a page on the tailnet.
+- `examples/oidc/` serves a page on the tailnet and logs in without an auth key.
 
 ```sh
 git submodule update --init --depth 1
