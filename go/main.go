@@ -33,6 +33,7 @@ import (
 
 	"tailscale.com/control/controlclient"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnauth"
 	"tailscale.com/ipn/ipnlocal"
 	"tailscale.com/ipn/store/mem"
 	"tailscale.com/net/netns"
@@ -417,7 +418,7 @@ func newNode(cfg js.Value) js.Value {
 		return promise(func() (any, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			return js.Undefined(), n.lb.Logout(ctx, nil)
+			return js.Undefined(), n.lb.Logout(ctx, ipnauth.Self)
 		})
 	}))
 	return o
@@ -580,7 +581,7 @@ func (n *node) login(opts ipn.Options) error {
 // one is wasted if the reply to its registration gets lost. Giving up would
 // leave the node off the tailnet for as long as keepAlive holds the object.
 func (n *node) loginWithMintedKey(getAuthKey js.Value, status func(map[string]any)) {
-	for wait := 5 * time.Second; ; wait = min(2*wait, 5*time.Minute) {
+	for wait := 5 * time.Second; n.mintCtx.Err() == nil; wait = min(2*wait, 5*time.Minute) {
 		key, err := await(getAuthKey.Invoke())
 		if n.mintCtx.Err() != nil {
 			return
